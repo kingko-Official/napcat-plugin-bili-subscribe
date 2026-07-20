@@ -3,7 +3,7 @@ import { noAuthFetch } from '../utils/api'
 import { showToast } from '../hooks/useToast'
 import { QrCodeLoginStatus } from '../types'
 import type { BiliLoginState, PluginConfig, QrCodeGenerateResult, QrCodePollResult } from '../types'
-import { IconTerminal } from '../components/icons'
+import { IconTerminal, IconAlert } from '../components/icons'
 
 interface QrCodeUiState {
     url: string
@@ -36,12 +36,42 @@ export default function ConfigPage() {
     const [qrCode, setQrCode] = useState<QrCodeUiState>(DEFAULT_QR_STATE)
     const qrTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
+    const [previewUrl, setPreviewUrl] = useState<string>('')
+    const [loadingPreview, setLoadingPreview] = useState(false)
+    const previewTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
     const stopQrPolling = useCallback(() => {
         if (qrTimerRef.current) {
             clearInterval(qrTimerRef.current)
             qrTimerRef.current = null
         }
     }, [])
+
+    const fetchPreview = useCallback(async (currentConfig: PluginConfig) => {
+        setLoadingPreview(true)
+        try {
+            const res = await noAuthFetch<string>('/render-preview', {
+                method: 'POST',
+                body: JSON.stringify({ config: currentConfig }),
+            })
+            if (res.code === 0 && res.data) {
+                setPreviewUrl(res.data)
+            }
+        } catch {
+            // ignore
+        } finally {
+            setLoadingPreview(false)
+        }
+    }, [])
+
+    const triggerPreviewUpdate = useCallback((currentConfig: PluginConfig) => {
+        if (previewTimeoutRef.current) {
+            clearTimeout(previewTimeoutRef.current)
+        }
+        previewTimeoutRef.current = setTimeout(() => {
+            fetchPreview(currentConfig)
+        }, 500)
+    }, [fetchPreview])
 
     const syncLoginState = useCallback(async () => {
         try {
@@ -75,8 +105,17 @@ export default function ConfigPage() {
     }, [fetchConfig, fetchLoginState])
 
     useEffect(() => {
+        if (config && config.renderAsImage) {
+            triggerPreviewUpdate(config)
+        }
+    }, [config, triggerPreviewUpdate])
+
+    useEffect(() => {
         return () => {
             stopQrPolling()
+            if (previewTimeoutRef.current) {
+                clearTimeout(previewTimeoutRef.current)
+            }
         }
     }, [stopQrPolling])
 
@@ -322,6 +361,143 @@ export default function ConfigPage() {
             </div>
 
             <div className="card p-5 hover-lift">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-2">图片卡片样式</h3>
+                <p className="text-xs text-gray-400 mb-4">自定义推送图片卡片的配色、大小和显示内容。</p>
+                
+                <div className="space-y-5">
+                    <ToggleRow
+                        label="图片模式推送"
+                        desc="开启后，动态和直播更新将渲染为图片卡片发送，关闭则使用纯文本"
+                        checked={config.renderAsImage}
+                        onChange={(v) => updateField('renderAsImage', v)}
+                    />
+
+                    {config.renderAsImage && (
+                        <div className="grid gap-6 lg:grid-cols-2 border-t border-gray-100 dark:border-gray-800 pt-5">
+                            <div className="space-y-4">
+                                <ColorInputRow
+                                    label="背景颜色"
+                                    desc="卡片内层背景色"
+                                    value={config.imageCardBackgroundColor}
+                                    onChange={(v) => updateField('imageCardBackgroundColor', v)}
+                                />
+                                <ColorInputRow
+                                    label="文字颜色"
+                                    desc="卡片内正文和昵称颜色"
+                                    value={config.imageCardTextColor}
+                                    onChange={(v) => updateField('imageCardTextColor', v)}
+                                />
+                                <ColorInputRow
+                                    label="主题颜色"
+                                    desc="徽章、链接和默认头像颜色"
+                                    value={config.imageCardThemeColor}
+                                    onChange={(v) => updateField('imageCardThemeColor', v)}
+                                />
+                                <ColorInputRow
+                                    label="边框颜色"
+                                    desc="外层边框颜色，支持逗号分隔的渐变色"
+                                    value={config.imageCardOuterColor}
+                                    onChange={(v) => updateField('imageCardOuterColor', v)}
+                                />
+                                <div className="grid gap-4 grid-cols-2">
+                                    <InputRow
+                                        label="卡片宽度 (px)"
+                                        desc="建议 600-1000"
+                                        value={String(config.imageCardWidth)}
+                                        type="number"
+                                        onChange={(v) => updateField('imageCardWidth', Number(v) || 800)}
+                                    />
+                                    <InputRow
+                                        label="图片最大展示数"
+                                        desc="0 表示不展示图片"
+                                        value={String(config.imageCardMaxImages)}
+                                        type="number"
+                                        onChange={(v) => updateField('imageCardMaxImages', Number(v) || 0)}
+                                    />
+                                </div>
+                                <div className="grid gap-4 grid-cols-2">
+                                    <InputRow
+                                        label="用户信息部分字体大小 (px)"
+                                        desc="建议 12-18"
+                                        value={String(config.imageCardInfoFontSize)}
+                                        type="number"
+                                        onChange={(v) => updateField('imageCardInfoFontSize', Number(v) || 14)}
+                                    />
+                                    <InputRow
+                                        label="正文部分字体大小 (px)"
+                                        desc="建议 16-24"
+                                        value={String(config.imageCardFontSize)}
+                                        type="number"
+                                        onChange={(v) => updateField('imageCardFontSize', Number(v) || 20)}
+                                    />
+                                </div>
+                                <div className="grid gap-4 grid-cols-2">
+                                    <ToggleRow
+                                        label="显示头像"
+                                        desc="在卡片中显示 UP 主头像"
+                                        checked={config.imageCardShowAvatar}
+                                        onChange={(v) => updateField('imageCardShowAvatar', v)}
+                                    />
+                                    <ToggleRow
+                                        label="显示 UID"
+                                        desc="在卡片中显示 UP 主 UID"
+                                        checked={config.imageCardShowUid}
+                                        onChange={(v) => updateField('imageCardShowUid', v)}
+                                    />
+                                </div>
+                                <div className="grid gap-4 grid-cols-2">
+                                    <FontSelectRow
+                                        label="用户信息部分字体"
+                                        desc="卡片头部/底部信息及UID显示的字体"
+                                        value={config.imageCardInfoFont}
+                                        onChange={(v) => updateField('imageCardInfoFont', v)}
+                                    />
+                                    <FontSelectRow
+                                        label="正文部分字体"
+                                        desc="卡片标题及动态正文所使用的字体"
+                                        value={config.imageCardContentFont}
+                                        onChange={(v) => updateField('imageCardContentFont', v)}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="flex flex-col gap-3">
+                                <div className="text-sm font-medium text-gray-800 dark:text-gray-200 flex items-center justify-between">
+                                    <span>效果预览</span>
+                                    <button
+                                        type="button"
+                                        className="text-xs text-primary hover:underline flex items-center gap-1"
+                                        onClick={() => fetchPreview(config)}
+                                        disabled={loadingPreview}
+                                    >
+                                        {loadingPreview ? '正在刷新...' : '手动刷新'}
+                                    </button>
+                                </div>
+                                <div className="relative flex-1 min-h-[300px] rounded-2xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#111113] overflow-hidden flex items-center justify-center p-4">
+                                    {previewUrl ? (
+                                        <img
+                                            src={previewUrl}
+                                            alt="卡片效果预览"
+                                            className="max-w-full max-h-[500px] object-contain rounded shadow-md"
+                                        />
+                                    ) : (
+                                        <div className="text-xs text-gray-400">
+                                            {loadingPreview ? '正在生成预览...' : '暂无预览，请点击手动刷新'}
+                                        </div>
+                                    )}
+                                    {loadingPreview && (
+                                        <div className="absolute inset-0 bg-white/50 dark:bg-black/30 flex items-center justify-center">
+                                            <div className="loading-spinner text-primary" />
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div className="card p-5 hover-lift">
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">二维码登录</h3>
                 <div className="grid gap-4 lg:grid-cols-[220px,1fr] items-center">
                     <div className="relative w-[220px] h-[220px] mx-auto lg:mx-0 rounded-2xl overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#111113] flex items-center justify-center">
@@ -423,6 +599,85 @@ export default function ConfigPage() {
 
 /* ---- 子组件 ---- */
 
+const FONT_OPTIONS = [
+    { label: '系统默认 (System Default)', value: 'system-ui, sans-serif' },
+    { label: '微软雅黑 (Microsoft YaHei)', value: 'Microsoft YaHei, sans-serif' },
+    { label: '苹方 (PingFang SC)', value: 'PingFang SC, sans-serif' },
+    { label: '冬青黑体 (Hiragino Sans GB)', value: 'Hiragino Sans GB, sans-serif' },
+    { label: '黑体 (SimHei)', value: 'SimHei, sans-serif' },
+    { label: '宋体 (SimSun)', value: 'SimSun, serif' },
+    { label: '楷体 (KaiTi)', value: 'KaiTi, serif' },
+    { label: '自定义 (Custom)', value: 'custom' },
+]
+
+function FontSelectRow({
+    label,
+    desc,
+    value,
+    onChange,
+}: {
+    label: string
+    desc: string
+    value: string
+    onChange: (v: string) => void
+}) {
+    const matchedOption = FONT_OPTIONS.find(opt => opt.value === value)
+    const [selectedType, setSelectedType] = useState(matchedOption ? value : 'custom')
+    const [customValue, setCustomValue] = useState(matchedOption ? '' : value)
+
+    useEffect(() => {
+        const matched = FONT_OPTIONS.find(opt => opt.value === value)
+        if (matched) {
+            setSelectedType(value)
+        } else {
+            setSelectedType('custom')
+            setCustomValue(value)
+        }
+    }, [value])
+
+    const handleSelectChange = (newType: string) => {
+        setSelectedType(newType)
+        if (newType !== 'custom') {
+            onChange(newType)
+        } else {
+            onChange(customValue || 'system-ui, sans-serif')
+        }
+    }
+
+    const handleCustomBlur = () => {
+        onChange(customValue.trim() || 'system-ui, sans-serif')
+    }
+
+    return (
+        <div>
+            <div className="text-sm font-medium text-gray-800 dark:text-gray-200 mb-1">{label}</div>
+            <div className="text-xs text-gray-400 mb-2">{desc}</div>
+            <select
+                className="input-field cursor-pointer mb-1"
+                value={selectedType}
+                onChange={(e) => handleSelectChange(e.target.value)}
+            >
+                {FONT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value} className="bg-white dark:bg-[#1e1e20]">
+                        {opt.label}
+                    </option>
+                ))}
+            </select>
+            {selectedType === 'custom' && (
+                <input
+                    type="text"
+                    className="input-field text-xs"
+                    placeholder="例如: 'PingFang SC', sans-serif"
+                    value={customValue}
+                    onChange={(e) => setCustomValue(e.target.value)}
+                    onBlur={handleCustomBlur}
+                    onKeyDown={(e) => e.key === 'Enter' && handleCustomBlur()}
+                />
+            )}
+        </div>
+    )
+}
+
 function ToggleRow({ label, desc, checked, onChange }: {
     label: string; desc: string; checked: boolean; onChange: (v: boolean) => void
 }) {
@@ -485,6 +740,45 @@ function CheckboxRow({ label, desc, checked, onChange }: {
     )
 }
 
+function ColorInputRow({ label, desc, value, onChange }: {
+    label: string; desc: string; value: string; onChange: (v: string) => void
+}) {
+    const [local, setLocal] = useState(value)
+    useEffect(() => { setLocal(value) }, [value])
+
+    const handleBlur = () => {
+        if (local !== value) onChange(local)
+    }
+
+    return (
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-[#111113] px-4 py-3">
+            <div>
+                <div className="text-sm font-medium text-gray-800 dark:text-gray-200">{label}</div>
+                <div className="text-xs text-gray-400 mt-0.5">{desc}</div>
+            </div>
+            <div className="flex items-center gap-2">
+                <input
+                    type="color"
+                    value={local.includes(',') ? local.split(',')[0] : local}
+                    onChange={(e) => {
+                        setLocal(e.target.value)
+                        onChange(e.target.value)
+                    }}
+                    className="w-8 h-8 rounded cursor-pointer border border-gray-200 dark:border-gray-700 bg-transparent"
+                />
+                <input
+                    className="input-field !w-28 !py-1 text-xs"
+                    type="text"
+                    value={local}
+                    onChange={(e) => setLocal(e.target.value)}
+                    onBlur={handleBlur}
+                    onKeyDown={(e) => e.key === 'Enter' && handleBlur()}
+                />
+            </div>
+        </div>
+    )
+}
+
 function CookieRow({
     cookie,
     onChange,
@@ -512,6 +806,12 @@ function CookieRow({
                 onChange={(e) => onChange(e.target.value)}
                 placeholder="SESSDATA=...; bili_jct=..."
             />
+            {cookie && loginState && !loginState.loggedIn && (
+                <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 rounded-lg p-3 text-xs flex items-center gap-2">
+                    <IconAlert size={14} className="flex-shrink-0" />
+                    <span>警告：您配置的 Bilibili Cookie 已过期或失效！请获取最新 Cookie 并验证保存。</span>
+                </div>
+            )}
             <div className="flex items-center gap-3 flex-wrap">
                 <button
                     type="button"

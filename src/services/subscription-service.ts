@@ -42,7 +42,12 @@ export async function pollSubscriptions(ctx: NapCatPluginContext, force = false)
         const subscriptions = pluginState.subscriptions.filter((item) => pluginState.isGroupEnabled(item.groupId));
         for (const sub of subscriptions) {
             if (pushed >= pluginState.config.maxPushPerPoll) break;
-            pushed += await pollOneSubscription(ctx, sub, pluginState.config.maxPushPerPoll - pushed);
+            try {
+                pushed += await pollOneSubscription(ctx, sub, pluginState.config.maxPushPerPoll - pushed);
+            } catch (error) {
+                pluginState.markRequestFailure(error);
+                pluginState.log('warn', `Failed to poll dynamics for UP ${sub.name} (${sub.uid})`, error);
+            }
         }
         if (pluginState.config.liveDetectionEnabled) {
             await pollLiveStatuses(ctx, subscriptions);
@@ -64,7 +69,7 @@ export async function initializeSubscriptionCursors(): Promise<void> {
         : undefined;
 
     for (const sub of pluginState.subscriptions) {
-        if (sub.lastDynamicId) continue;
+        if (sub.lastDynamicId || sub.lastDynamicTimestamp) continue;
         try {
             const dynamics = await fetchLatestDynamics(sub.uid);
             const latest = dynamics[0];
@@ -113,15 +118,22 @@ async function pollOneSubscription(
 function collectUnseenDynamics(sub: BiliSubscription, dynamics: BiliDynamicItem[]): BiliDynamicItem[] {
     // 通过最后一次已知动态 ID 或时间戳，判断哪些内容还没有推送过。
     if (!sub.lastDynamicId && !sub.lastDynamicTimestamp) return [];
-    const seenIndex = sub.lastDynamicId
-        ? dynamics.findIndex((item) => item.id === sub.lastDynamicId)
-        : -1;
-    if (seenIndex >= 0) return dynamics.slice(0, seenIndex);
+    
+    if (sub.lastDynamicId) {
+        const seenIndex = dynamics.findIndex((item) => item.id === sub.lastDynamicId);
+        if (seenIndex >= 0) {
+            return dynamics.slice(0, seenIndex);
+        }
+    }
 
     if (sub.lastDynamicTimestamp) {
         const lastTimestamp = sub.lastDynamicTimestamp;
         const timeIndex = dynamics.findIndex((item) => item.timestamp <= lastTimestamp);
-        if (timeIndex >= 0) return dynamics.slice(0, timeIndex);
+        if (timeIndex >= 0) {
+            return dynamics.slice(0, timeIndex);
+        }
+        // 如果列表中所有动态的时间戳都大于 lastTimestamp，则它们都是未读的。
+        return dynamics;
     }
 
     return [];
@@ -133,18 +145,64 @@ async function pollLiveStatuses(ctx: NapCatPluginContext, subscriptions: BiliSub
     const batchSize = Math.max(1, pluginState.config.liveStatusBatchSize);
     for (let i = 0; i < uniqueUids.length; i += batchSize) {
         const batch = uniqueUids.slice(i, i + batchSize);
-        const liveMap = await fetchLiveStatusBatch(batch);
-        for (const sub of subscriptions.filter((item) => batch.includes(item.uid))) {
-            const live = liveMap.get(sub.uid);
-            if (!live) continue;
-            await maybePushLive(ctx, sub, live);
+        try {
+            const liveMap = await fetchLiveStatusBatch(batch);
+            for (const sub of subscriptions.filter((item) => batch.includes(item.uid))) {
+                const live = liveMap.get(sub.uid);
+                if (!live) continue;
+                try {
+                    await maybePushLive(ctx, sub, live);
+                } catch (pushError) {
+                    pluginState.log('warn', `Failed to push live status for UP ${sub.name} (${sub.uid})`, pushError);
+                }
+            }
+        } catch (error) {
+            pluginState.markRequestFailure(error);
+            pluginState.log('warn', `Failed to poll live statuses batch starting at index ${i}`, error);
         }
     }
 }
 
+function getNormalizedType(type: string, badge?: string): string {
+    const b = (badge || type).toUpperCase();
+    if (b.includes('视频') || b.includes('ARCHIVE') || b.includes('AV')) return 'video';
+    if (b.includes('图文') || b.includes('OPUS')) return 'opus';
+    if (b.includes('专栏') || b.includes('ARTICLE')) return 'article';
+    if (b.includes('直播') || b.includes('LIVE')) return 'live';
+    return 'opus';
+}
+
 async function pushDynamic(ctx: NapCatPluginContext, sub: BiliSubscription, item: BiliDynamicItem): Promise<void> {
-    // 动态消息尽量保留文本摘要，并在有图时附带首图。
+    if (sub.enabledTypes && sub.enabledTypes.length > 0) {
+        const itemType = getNormalizedType(item.type, item.badge);
+        if (!sub.enabledTypes.includes(itemType)) return;
+    }
     const config = pluginState.config;
+
+    if (config.renderAsImage) {
+        try {
+            const { renderToPng } = await import('./render-service');
+            const pngBuffer = await renderToPng({
+                uid: sub.uid,
+                authorName: item.authorName || sub.name,
+                avatarUrl: sub.face,
+                badge: item.badge || '动态',
+                title: item.title,
+                text: item.text,
+                timestamp: item.timestamp,
+                images: item.images.length > 0 ? item.images : (item.cover ? [item.cover] : []),
+                url: item.url,
+                ipLocation: item.ipLocation,
+            });
+            const base64 = pngBuffer.toString('base64');
+            await sendGroupMessage(ctx, sub.groupId, [imageSegment(`base64://${base64}`)]);
+            return;
+        } catch (error) {
+            pluginState.log('error', `Failed to render dynamic as image for UP ${sub.name} (${sub.uid}), falling back to text`, error);
+        }
+    }
+
+    // 动态消息尽量保留文本摘要，并在有图时附带首图。
     const lines = [
         ` ${item.authorName || sub.name} 发布了新动态`,
         config.dynamicMessageIncludeTitle && item.title ? `标题: ${item.title}` : '',
@@ -155,8 +213,8 @@ async function pushDynamic(ctx: NapCatPluginContext, sub: BiliSubscription, item
 
     const imageUrl = config.dynamicMessageIncludeImage ? (item.images[0] ?? item.cover) : undefined;
     const message = imageUrl
-        ? [textSegment(lines.join('\n') + '\n'), imageSegment(imageUrl)]
-        : lines.join('\n');
+        ? [textSegment(lines.join('\\n') + '\\n'), imageSegment(imageUrl)]
+        : lines.join('\\n');
     await sendGroupMessage(ctx, sub.groupId, message);
 }
 
@@ -168,7 +226,33 @@ async function maybePushLive(ctx: NapCatPluginContext, sub: BiliSubscription, li
     sub.lastLiveTitle = live.title || sub.lastLiveTitle;
 
     if (!previous || previous === live.status) return;
+    if (sub.enabledTypes && sub.enabledTypes.length > 0 && !sub.enabledTypes.includes('live')) return;
     if (live.status === 'open' && previous !== 'open') {
+        const config = pluginState.config;
+        if (config.renderAsImage) {
+            try {
+                const { renderToPng } = await import('./render-service');
+                const pngBuffer = await renderToPng({
+                    uid: sub.uid,
+                    authorName: sub.name,
+                    avatarUrl: sub.face,
+                    badge: '直播',
+                    title: live.title,
+                    text: `分区: ${live.area || '未知'}\n直播间: https://live.bilibili.com/${live.roomId}`,
+                    timestamp: live.startedAt || Math.floor(Date.now() / 1000),
+                    images: live.cover ? [live.cover] : [],
+                    url: `https://live.bilibili.com/${live.roomId}`,
+                });
+                const base64 = pngBuffer.toString('base64');
+                await sendGroupMessage(ctx, sub.groupId, [imageSegment(`base64://${base64}`)]);
+                pluginState.incrementPushedLives();
+                pluginState.incrementProcessed();
+                return;
+            } catch (error) {
+                pluginState.log('error', `Failed to render live status as image for UP ${sub.name} (${sub.uid}), falling back to text`, error);
+            }
+        }
+
         const lines = [
             ` ${sub.name} 开播了`,
             live.title ? `标题: ${live.title}` : '',
@@ -176,8 +260,8 @@ async function maybePushLive(ctx: NapCatPluginContext, sub: BiliSubscription, li
             `直播间: https://live.bilibili.com/${live.roomId}`,
         ].filter(Boolean);
         await sendGroupMessage(ctx, sub.groupId, live.cover
-            ? [textSegment(lines.join('\n') + '\n'), imageSegment(live.cover)]
-            : lines.join('\n'));
+            ? [textSegment(lines.join('\\n') + '\\n'), imageSegment(live.cover)]
+            : lines.join('\\n'));
         pluginState.incrementPushedLives();
         pluginState.incrementProcessed();
     }

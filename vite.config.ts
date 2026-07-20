@@ -15,7 +15,7 @@ const nodeModules = [
 ].flat();
 
 // 依赖排除（如有外部依赖需排除，在此添加）
-const external: string[] = [];
+const external: string[] = ['@resvg/resvg-js'];
 
 /**
  * 递归复制目录
@@ -84,6 +84,18 @@ function copyAssetsPlugin() {
                 } else {
                     console.error('[copy-assets] (;_;) webui 构建产物不存在，请先运行 npm run build:webui');
                 }
+
+                /*
+// 2.5 复制 @resvg 依赖到 dist/node_modules
+                const resvgSrc = resolve(__dirname, 'node_modules/@resvg');
+                const resvgDest = resolve(distDir, 'node_modules/@resvg');
+                if (fs.existsSync(resvgSrc)) {
+                    copyDirRecursive(resvgSrc, resvgDest);
+                    console.log('[copy-assets] (o\'v\'o) 已复制 @resvg 依赖');
+                } else {
+                    console.warn('[copy-assets] (╥﹏╥) @resvg 依赖不存在，请先运行 npm install');
+                }
+*/
 
                 // 3. 生成精简的 package.json（只保留运行时必要字段）
                 const pkgPath = resolve(__dirname, 'package.json');

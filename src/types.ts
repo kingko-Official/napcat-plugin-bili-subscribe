@@ -22,6 +22,19 @@ export interface PluginConfig {
     dynamicMessageIncludeImage: boolean;
     cookie: string;
     userAgent: string;
+    renderAsImage: boolean;
+    imageCardBackgroundColor: string;
+    imageCardTextColor: string;
+    imageCardThemeColor: string;
+    imageCardOuterColor: string;
+    imageCardWidth: number;
+    imageCardFontSize: number;
+    imageCardInfoFontSize: number;
+    imageCardMaxImages: number;
+    imageCardShowAvatar: boolean;
+    imageCardShowUid: boolean;
+    imageCardInfoFont: string;
+    imageCardContentFont: string;
     groupConfigs: Record<string, GroupConfig>;
 }
 
@@ -83,6 +96,7 @@ export interface BiliSubscription {
     liveStatus?: LiveStatus;
     liveRoomId?: string;
     lastLiveTitle?: string;
+    enabledTypes?: string[];
 }
 
 // 持久化订阅文件的最外层结构，保留版本号方便未来迁移。
@@ -111,6 +125,7 @@ export interface BiliDynamicItem {
     images: string[];
     cover?: string;
     badge?: string;
+    ipLocation?: string;
 }
 
 // 直播状态信息用于检测开播和下播。

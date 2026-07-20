@@ -1,7 +1,7 @@
 {
   "name": "napcat-plugin-bili-subscribe",
   "plugin": "BiliSub",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "main": "index.mjs",
   "description": "Bilibili dynamic and live subscription plugin for NapCat",
@@ -25,6 +25,7 @@
     "homepage": "https://github.com/kingko-Official/napcat-plugin-bili-subscribe"
   },
   "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "napcat-types": "0.0.16"
   },
   "devDependencies": {

@@ -11,6 +11,7 @@ import {
     searchPublishers,
 } from './bilibili-api';
 import { pollSubscriptions } from './subscription-service';
+import { renderToPng } from './render-service';
 
 // WebUI 通过这些 no-auth 路由直接读取和操作插件状态。
 export function registerApiRoutes(ctx: NapCatPluginContext): void {
@@ -107,6 +108,44 @@ export function registerApiRoutes(ctx: NapCatPluginContext): void {
         }
     });
 
+    // 预览渲染接口：用于 WebUI 实时预览图片卡片样式。
+    router.postNoAuth('/render-preview', async (req, res) => {
+        try {
+            const body = (req.body ?? {}) as Record<string, unknown>;
+            const previewConfig = (body.config ?? {}) as Partial<PluginConfig>;
+
+            // 临时应用预览配置进行渲染，渲染完后恢复
+            const originalConfig = { ...pluginState.config };
+            Object.assign(pluginState.config, previewConfig);
+
+            try {
+                const mockPayload = {
+                    uid: "11017",
+                    authorName: "哔哩哔哩弹幕网",
+                    avatarUrl: "https://i0.hdslb.com/bfs/face/34c5b30a9d0c9d0ebd2f24f530006d35ae6f9659.jpg",
+                    badge: "动态",
+                    title: "这是一条测试动态标题",
+                    text: "欢迎使用 BiliSub 订阅插件！\n这是一条用于预览图片卡片样式的测试动态。你可以在这里调整背景颜色、文字颜色、主题颜色、边框渐变、字体大小以及卡片宽度等样式，并实时预览效果。\n祝你使用愉快！(｡･ω･｡)",
+                    timestamp: Math.floor(Date.now() / 1000),
+                    images: [
+                        "https://i0.hdslb.com/bfs/archive/8d8b2a2a6b2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a.jpg"
+                    ],
+                    url: "https://t.bilibili.com/1234567890",
+                    ipLocation: "北京"
+                };
+
+                const pngBuffer = await renderToPng(mockPayload);
+                const base64 = `data:image/png;base64,${pngBuffer.toString('base64')}`;
+                res.json({ code: 0, data: base64 });
+            } finally {
+                // 恢复原配置
+                pluginState.config = originalConfig;
+            }
+        } catch (error) {
+            res.status(500).json({ code: -1, message: String(error) });
+        }
+    });
+
     // 订阅列表接口：可按群过滤，也可直接取全量。
     router.getNoAuth('/subscriptions', (req, res) => {
         const groupId = typeof req.query?.groupId === 'string' ? req.query.groupId : undefined;
@@ -130,6 +169,13 @@ export function registerApiRoutes(ctx: NapCatPluginContext): void {
             if (!publisher) {
                 return res.status(404).json({ code: -1, message: 'publisher not found' });
             }
+
+            // 检查是否已经订阅，避免重复订阅重置游标
+            const existing = pluginState.subscriptions.find((item) => item.groupId === groupId && item.uid === publisher.uid);
+            if (existing) {
+                return res.json({ code: 0, message: 'already subscribed', data: existing });
+            }
+
             const dynamics = await fetchLatestDynamics(publisher.uid).catch(() => []);
             const latest = dynamics[0];
             const sub: BiliSubscription = {
@@ -159,6 +205,29 @@ export function registerApiRoutes(ctx: NapCatPluginContext): void {
         }
         const removed = pluginState.removeSubscription(groupId, uid);
         res.json({ code: 0, data: { removed } });
+    });
+
+    // 更新订阅的推送类型（图文、视频、专栏、直播）
+    router.postNoAuth('/subscriptions/update-types', (req, res) => {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const groupId = String(body.groupId ?? '').trim();
+        const uid = String(body.uid ?? '').trim();
+        const enabledTypes = Array.isArray(body.enabledTypes)
+            ? body.enabledTypes.map((t) => String(t))
+            : undefined;
+
+        if (!groupId || !uid) {
+            return res.status(400).json({ code: -1, message: 'groupId and uid are required' });
+        }
+
+        const sub = pluginState.subscriptions.find((item) => item.groupId === groupId && item.uid === uid);
+        if (!sub) {
+            return res.status(404).json({ code: -1, message: 'subscription not found' });
+        }
+
+        sub.enabledTypes = enabledTypes;
+        pluginState.saveSubscriptions();
+        res.json({ code: 0, data: sub });
     });
 
     // 手动触发轮询，方便 UI 上立即验证效果。

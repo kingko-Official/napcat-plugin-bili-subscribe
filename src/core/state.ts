@@ -73,6 +73,25 @@ export function sanitizeConfig(raw: unknown): PluginConfig {
         userAgent: typeof raw.userAgent === 'string' && raw.userAgent.trim()
             ? raw.userAgent.trim()
             : DEFAULT_CONFIG.userAgent,
+        renderAsImage: typeof raw.renderAsImage === 'boolean' ? raw.renderAsImage : DEFAULT_CONFIG.renderAsImage,
+        imageCardBackgroundColor: typeof raw.imageCardBackgroundColor === 'string' && raw.imageCardBackgroundColor.trim()
+            ? raw.imageCardBackgroundColor.trim() : DEFAULT_CONFIG.imageCardBackgroundColor,
+        imageCardTextColor: typeof raw.imageCardTextColor === 'string' && raw.imageCardTextColor.trim()
+            ? raw.imageCardTextColor.trim() : DEFAULT_CONFIG.imageCardTextColor,
+        imageCardThemeColor: typeof raw.imageCardThemeColor === 'string' && raw.imageCardThemeColor.trim()
+            ? raw.imageCardThemeColor.trim() : DEFAULT_CONFIG.imageCardThemeColor,
+        imageCardOuterColor: typeof raw.imageCardOuterColor === 'string' && raw.imageCardOuterColor.trim()
+            ? raw.imageCardOuterColor.trim() : DEFAULT_CONFIG.imageCardOuterColor,
+        imageCardWidth: Math.floor(toNumber(raw.imageCardWidth, DEFAULT_CONFIG.imageCardWidth, 400)),
+        imageCardFontSize: Math.floor(toNumber(raw.imageCardFontSize, DEFAULT_CONFIG.imageCardFontSize, 12)),
+        imageCardInfoFontSize: Math.floor(toNumber(raw.imageCardInfoFontSize, DEFAULT_CONFIG.imageCardInfoFontSize, 8)),
+        imageCardMaxImages: Math.floor(toNumber(raw.imageCardMaxImages, DEFAULT_CONFIG.imageCardMaxImages, 0)),
+        imageCardShowAvatar: typeof raw.imageCardShowAvatar === 'boolean' ? raw.imageCardShowAvatar : DEFAULT_CONFIG.imageCardShowAvatar,
+        imageCardShowUid: typeof raw.imageCardShowUid === 'boolean' ? raw.imageCardShowUid : DEFAULT_CONFIG.imageCardShowUid,
+        imageCardInfoFont: typeof raw.imageCardInfoFont === 'string' && raw.imageCardInfoFont.trim()
+            ? raw.imageCardInfoFont.trim() : DEFAULT_CONFIG.imageCardInfoFont,
+        imageCardContentFont: typeof raw.imageCardContentFont === 'string' && raw.imageCardContentFont.trim()
+            ? raw.imageCardContentFont.trim() : DEFAULT_CONFIG.imageCardContentFont,
         groupConfigs: sanitizeGroupConfigs(raw.groupConfigs),
     };
 }
@@ -109,6 +128,8 @@ class PluginState {
     startTime = 0;
     selfId = '';
     timers = new Map<string, ReturnType<typeof setInterval>>();
+    isCookieExpired = false;
+    lastCookieCheckTime = 0;
     stats: RuntimeStats = {
         processed: 0,
         todayProcessed: 0,
@@ -146,6 +167,26 @@ class PluginState {
         this.saveConfig();
         this.saveSubscriptions();
         this._ctx = null;
+    }
+
+    async checkCookieStatus(force = false): Promise<boolean> {
+        if (!this.config.cookie) {
+            this.isCookieExpired = false;
+            return true;
+        }
+        const now = Date.now();
+        if (!force && (now - this.lastCookieCheckTime < 10 * 60 * 1000)) {
+            return !this.isCookieExpired;
+        }
+        try {
+            const { fetchLoginState } = await import('../services/bilibili-api');
+            const state = await fetchLoginState(this.config.cookie);
+            this.isCookieExpired = !state.loggedIn;
+            this.lastCookieCheckTime = now;
+            return state.loggedIn;
+        } catch {
+            return !this.isCookieExpired;
+        }
     }
 
     // 统一日志入口，debug 级别会受配置开关控制。
@@ -362,6 +403,7 @@ class PluginState {
     private isLikelyBlocked(error: unknown): boolean {
         // 这里用关键词做轻量风控识别，命中后会触发暂停轮询。
         const message = error instanceof Error ? error.message : String(error);
+        if (/(-101|未登录|未登陆)/i.test(message)) return false;
         return /csrf|cookie|login|风控|拦截|blocked|forbidden|unauthorized|412|403/i.test(message);
     }
 }

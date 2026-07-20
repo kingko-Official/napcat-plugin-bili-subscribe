@@ -78,6 +78,19 @@ export interface PluginConfig {
   dynamicMessageIncludeImage: boolean
   cookie: string
   userAgent: string
+  renderAsImage: boolean
+  imageCardBackgroundColor: string
+  imageCardTextColor: string
+  imageCardThemeColor: string
+  imageCardOuterColor: string
+  imageCardWidth: number
+  imageCardFontSize: number
+  imageCardInfoFontSize: number
+  imageCardMaxImages: number
+  imageCardShowAvatar: boolean
+  imageCardShowUid: boolean
+  imageCardInfoFont: string
+  imageCardContentFont: string
   groupConfigs?: Record<string, GroupConfig>
 }
 
@@ -97,6 +110,7 @@ export interface BiliSubscription {
   liveStatus?: LiveStatus
   liveRoomId?: string
   lastLiveTitle?: string
+  enabledTypes?: string[]
 }
 
 export interface GroupInfo {

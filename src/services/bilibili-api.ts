@@ -90,7 +90,40 @@ function buildQrResult(
     };
 }
 
+let cachedGuestCookie = '';
+let guestCookieFetchTime = 0;
+
+async function getGuestCookie(): Promise<string> {
+    const now = Date.now();
+    if (cachedGuestCookie && now - guestCookieFetchTime < 12 * 3600 * 1000) {
+        return cachedGuestCookie;
+    }
+    try {
+        const res = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
+            headers: {
+                'User-Agent': pluginState.config.userAgent,
+                Referer: BILI_HOME,
+            },
+            signal: AbortSignal.timeout(3000)
+        });
+        if (res.ok) {
+            const data = await res.json() as { code?: number; data?: { b_3?: string; b_4?: string } };
+            if (data.code === 0 && data.data?.b_3) {
+                cachedGuestCookie = 'buivid3=' + data.data.b_3 + '; buivid4=' + (data.data.b_4 || '');
+                guestCookieFetchTime = now;
+                return cachedGuestCookie;
+            }
+        }
+    } catch {
+        // ignore
+    }
+    return 'buivid3=XY88888888888888888888888888888888888; b_nut=1700000000';
+}
+
 async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+    const controller = new AbortController();
+    const timeoutTimer = setTimeout(() => controller.abort(), 10000);
+
     // 所有请求统一带上 UA、Referer 和可选 Cookie，降低被拦截概率。
     const extraHeaders = (init.headers as Record<string, string> | undefined) || {};
     const headers: Record<string, string> = {
@@ -101,18 +134,27 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     };
     if (pluginState.config.cookie && !('Cookie' in extraHeaders) && !('cookie' in extraHeaders)) {
         headers.Cookie = pluginState.config.cookie;
+    } else if (!('Cookie' in extraHeaders) && !('cookie' in extraHeaders)) {
+        const guestCookie = await getGuestCookie();
+        if (guestCookie) {
+            headers.Cookie = guestCookie;
+        }
     }
 
-    const res = await fetch(url, { ...init, headers });
-    if (!res.ok) {
-        throw new Error(`Bilibili request failed: ${res.status} ${res.statusText}`);
+    try {
+        const res = await fetch(url, { ...init, headers, signal: controller.signal });
+        if (!res.ok) {
+            throw new Error(`Bilibili request failed: ${res.status} ${res.statusText}`);
+        }
+        const data = await res.json() as Record<string, unknown>;
+        const code = Number(data.code ?? 0);
+        if (code !== 0) {
+            throw new Error(`Bilibili API error ${code}: ${data.message ?? data.msg ?? 'unknown'}`);
+        }
+        return data as T;
+    } finally {
+        clearTimeout(timeoutTimer);
     }
-    const data = await res.json() as Record<string, unknown>;
-    const code = Number(data.code ?? 0);
-    if (code !== 0) {
-        throw new Error(`Bilibili API error ${code}: ${data.message ?? data.msg ?? 'unknown'}`);
-    }
-    return data as T;
 }
 
 function toLoginState(cookiePresent: boolean, message: string, account?: BiliLoginState['account']): BiliLoginState {
@@ -332,10 +374,49 @@ export async function fetchLatestDynamics(uid: string): Promise<BiliDynamicItem[
     url.searchParams.set('host_mid', uid);
     url.searchParams.set('timezone_offset', '-480');
     url.searchParams.set('features', 'itemOpusStyle');
-    const json = await callWithDelay(() => requestJson<{ data?: unknown }>(url.toString()));
-    const items = getByPath(json, 'data.items');
-    if (!Array.isArray(items)) return [];
-    return items.map((item) => mapDynamicItem(uid, item)).filter((item): item is BiliDynamicItem => item !== null);
+    try {
+        const json = await callWithDelay(() => requestJson<{ data?: unknown }>(url.toString()));
+        const items = getByPath(json, 'data.items');
+        if (Array.isArray(items)) {
+            return items.map((item) => mapDynamicItem(uid, item)).filter((item): item is BiliDynamicItem => item !== null);
+        }
+    } catch (e) {
+        pluginState.log('warn', 'Failed to fetch polymer dynamics for ' + uid + ', trying video fallback', e);
+        return fetchVideoDynamicsFallback(uid);
+    }
+    return [];
+}
+
+async function fetchVideoDynamicsFallback(uid: string): Promise<BiliDynamicItem[]> {
+    try {
+        const url = API_HOME + '/x/space/arc/search?mid=' + encodeURIComponent(uid) + '&ps=10&tid=0&pn=1';
+        const json = await callWithDelay(() => requestJson<{ data?: unknown }>(url));
+        const vlist = getByPath(json, 'data.list.vlist');
+        if (!Array.isArray(vlist)) return [];
+        return vlist.map((video): BiliDynamicItem | null => {
+            const v = asRecord(video);
+            const bvid = pickString(v.bvid);
+            const aid = pickString(v.aid);
+            const id = bvid || aid;
+            if (!id) return null;
+            return {
+                id,
+                uid,
+                authorName: pickString(v.author, uid),
+                timestamp: pickNumber(v.created, Math.floor(Date.now() / 1000)),
+                type: 'video',
+                text: pickString(v.description) || pickString(v.title),
+                title: pickString(v.title) || undefined,
+                url: bvid ? 'https://www.bilibili.com/video/' + bvid : 'https://t.bilibili.com/' + id,
+                images: [] as string[],
+                cover: normalizeUrl(v.pic),
+                badge: '视频',
+            };
+        }).filter((item): item is BiliDynamicItem => item !== null);
+    } catch (e) {
+        pluginState.log('warn', 'Video fallback also failed for ' + uid, e);
+        return [];
+    }
 }
 
 export async function fetchLiveStatusBatch(uids: string[]): Promise<Map<string, BiliLiveInfo>> {
@@ -396,29 +477,25 @@ function mapDynamicItem(uid: string, raw: unknown): BiliDynamicItem | null {
     const major = asRecord(dynamic.major);
     const desc = asRecord(dynamic.desc);
     const pubTs = pickNumber(author.pub_ts, pickNumber(item.pub_ts, Math.floor(Date.now() / 1000)));
-    const badge = pickString(getByPath(major, 'type'), pickString(item.type));
-
-    return {
-        id,
-        uid: pickString(author.mid, uid),
-        authorName: pickString(author.name, uid),
-        timestamp: pubTs,
-        type: pickString(item.type, 'dynamic'),
-        text: extractDynamicText(desc, major),
-        title: extractTitle(major),
-        url: `https://t.bilibili.com/${id}`,
-        images: extractImages(major),
-        cover: extractCover(major),
-        badge,
-    };
-}
-
-function extractDynamicText(desc: Record<string, unknown>, major: Record<string, unknown>): string {
-    // 优先取显式文本，再取图文/专栏摘要，最后回退到阻断提示。
-    const text = pickString(desc.text);
+    const rawBadge = pickString(getByPath(major, 'type'), pickString(item.type));
+    const badge = mapDynamicBadge(rawBadge);
+        const rawIpLoc = pickString(
+        getByPath(author, 'pub_location_text') ||
+        getByPath(dynamic, 'pub_location_text') ||
+        getByPath(major, 'opus.pub_location_text') ||
+        getByPath(major, 'archive.pub_location_text') ||
+        getByPath(major, 'article.pub_location_text') ||
+        getByPath(item, 'orig.modules.module_author.pub_location_text') ||
+        getByPath(item, 'pub_location_text')
+    );
+    const ipLocation = rawIpLoc.replace(/^IP\u5c5e\u5730\s*[:\uff1a]?\s*/i, '').trim() || undefined;
     if (text) return text;
     const opusSummary = pickString(getByPath(major, 'opus.summary.text'));
     if (opusSummary) return opusSummary;
+    const archiveDesc = pickString(getByPath(major, 'archive.desc'));
+    if (archiveDesc) return archiveDesc;
+    const articleDesc = pickString(getByPath(major, 'article.desc'));
+    if (articleDesc) return articleDesc;
     const blocked = pickString(getByPath(major, 'blocked.hint_message'));
     return blocked;
 }
@@ -457,6 +534,17 @@ function mapLiveStatus(value: unknown): LiveStatus {
     if (status === 2) return 'round';
     if (status === 0) return 'close';
     return 'unknown';
+}
+
+function mapDynamicBadge(type: string): string {
+    const upper = type.toUpperCase();
+    if (upper.includes('OPUS')) return '图文';
+    if (upper.includes('ARCHIVE') || upper.includes('AV')) return '视频';
+    if (upper.includes('ARTICLE')) return '专栏';
+    if (upper.includes('LIVE')) return '直播';
+    if (upper.includes('COMMON')) return '动态';
+    if (upper.includes('WORD') || upper.includes('DRAW')) return '动态';
+    return '动态';
 }
 
 function stripHtml(value: string): string {

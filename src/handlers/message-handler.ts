@@ -93,6 +93,17 @@ export async function handleMessage(ctx: NapCatPluginContext, event: OB11Message
 
     // 群级开关关闭时直接忽略该群的命令。
     if (event.message_type === 'group' && groupId && !pluginState.isGroupEnabled(groupId)) return;
+
+    // 预先校验命令合法性，避免非法命令占用 CD Cooldown Map 导致内存开销
+    const validCommands = new Set([
+        'help', 'h', 'status', 'sub', 'subscribe', 'unsub', 'unsubscribe',
+        'list', 'check', 'search', 'latest'
+    ]);
+    if (!validCommands.has(command)) {
+        await sendReply(ctx, event, `未知命令：${command}\n发送 ${prefix} help 查看帮助。`);
+        return;
+    }
+
     if (event.message_type === 'group' && groupId) {
         // 冷却是按“群 + 命令”维度计算，避免同一个群刷屏。
         const remaining = getCooldownRemaining(groupId, command);
@@ -104,6 +115,13 @@ export async function handleMessage(ctx: NapCatPluginContext, event: OB11Message
     }
 
     try {
+        if (pluginState.config.cookie) {
+            const isOk = await pluginState.checkCookieStatus();
+            if (!isOk) {
+                await sendReply(ctx, event, '⚠️ 警告：当前 Bilibili Cookie 已过期或失效，请前往控制面板重新配置。');
+            }
+        }
+
         // 命令分发集中在这里，方便新增子命令时快速定位。
         switch (command) {
             case 'help':
@@ -167,10 +185,17 @@ async function handleSubscribe(
         return;
     }
 
-    // 先把用户输入解析成实际 UP 主，再抓一次最新动态作为初始游标。
+    // 先把用户输入解析成实际 UP 主，再抓一次最新动态作为游标。
     const publisher = await resolvePublisher(query);
     if (!publisher) {
         await sendReply(ctx, event, `没有找到 Bilibili UP：${query}`);
+        return;
+    }
+
+    // 检查是否已经订阅，避免重复订阅导致已有订阅的 lastDynamicId 等游标被重置
+    const existing = pluginState.subscriptions.find((item) => item.groupId === groupId && item.uid === publisher.uid);
+    if (existing) {
+        await sendReply(ctx, event, `该群已订阅了 ${publisher.name}（UID: ${publisher.uid}）。`);
         return;
     }
 
